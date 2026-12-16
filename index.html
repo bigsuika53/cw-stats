@@ -316,6 +316,12 @@ p {
 .view-switch button { border:0; border-radius:9px; padding:10px 18px; color:var(--muted); background:transparent; font:inherit; font-weight:800; cursor:pointer; }
 .view-switch button:hover { color:var(--paper); background:rgba(255,255,255,.06); }
 .view-switch button.active { color:#061522; background:#f2c14e; box-shadow:0 0 0 1px rgba(255,255,255,.22),0 5px 16px rgba(242,193,78,.28); }
+
+.date-filter { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 22px; font-size:14px; color:var(--muted); }
+.date-filter input { background:var(--panel); color:var(--foreground); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font:inherit; }
+.date-filter button { border:1px solid var(--line); border-radius:8px; padding:7px 14px; background:transparent; color:var(--foreground); font:inherit; font-weight:700; cursor:pointer; }
+.date-filter button:hover { background:rgba(255,255,255,.06); }
+.date-filter .date-hint { color:var(--muted); }
 .stage-panel { margin:0 0 22px; padding:20px; border:1px solid rgba(242,193,78,.35); border-radius:16px; background:linear-gradient(135deg,rgba(242,193,78,.11),rgba(11,32,48,.96)); }
 .stage-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:11px; margin-top:14px; }
 .stage-card { padding:14px; border:1px solid var(--line); border-radius:11px; background:rgba(6,21,34,.72); }
@@ -1134,6 +1140,13 @@ td button small {
       </section>
 
       <div class="view-switch" id="view-switch" role="tablist" aria-label="队伍统计视图"></div>
+      <div class="date-filter" id="date-filter">
+        <label>日期范围 <input type="date" id="date-from"></label>
+        <span>～</span>
+        <label><input type="date" id="date-to"></label>
+        <button type="button" id="date-clear">全部日期</button>
+        <span class="date-hint" id="date-hint"></span>
+      </div>
 
       <section class="summary-grid" id="summary-grid" aria-label="A+B摘要"></section>
 
@@ -1264,8 +1277,200 @@ td button small {
   (() => {
     "use strict";
     const stats = JSON.parse(document.getElementById("stats-data").textContent);
+    const fullTeams = JSON.parse(JSON.stringify(stats.teams));
+    const dayOf = (iso) => String(iso || "").slice(0, 10);
+    function rangeState() {
+      const from = document.getElementById("date-from").value;
+      const to = document.getElementById("date-to").value;
+      const all = (fullTeams[0].battleHistory || []).map(b => dayOf(b.date)).filter(Boolean).sort();
+      const min = all[0] || "", max = all[all.length - 1] || "";
+      const empty = !from && !to;
+      const full = (from === min || !from) && (to === max || !to) && (from === min && to === max);
+      return { from, to, min, max, active: !(empty || full) };
+    }
+    function inRangeDate(iso, from, to) {
+      const d = dayOf(iso);
+      if (!d) return false;
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
+    }
+    function recomputeTeam(base, battles) {
+      const isStage = (b) => !!(b.stage);
+      const teamId = base.id, label = base.label;
+      const bySpa = new Map(), pairStats = new Map();
+      const teamMaps = new Map(), teamOpps = new Map();
+      const histories = battles.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      for (const b of histories) {
+        const isWin = !!b.isWin, delta = Number(b.ratingDelta) || 0;
+        const map = b.map || "未知地图", oppTag = b.opponentTag || "未知军团";
+        const tm = teamMaps.get(map) || { games: 0, wins: 0, totalDelta: 0 };
+        tm.games++; if (isWin) tm.wins++; tm.totalDelta += delta; teamMaps.set(map, tm);
+        const to2 = teamOpps.get(oppTag) || { games: 0, wins: 0, totalDelta: 0, name: "" };
+        to2.games++; if (isWin) to2.wins++; to2.totalDelta += delta; teamOpps.set(oppTag, to2);
+        const players = b.players || [];
+        for (const p of players) {
+          const key = p.spaId != null ? p.spaId : p.name;
+          if (!bySpa.has(key)) bySpa.set(key, {
+            spaId: key, name: p.name || "", games: 0, wins: 0, losses: 0, survived: 0,
+            damageGames: 0, totalDamage: 0, fragsGames: 0, totalFrags: 0,
+            totalDelta: 0, ratedGames: 0, contribTotal: 0, contribCompleteness: 0,
+            regularContribTotal: 0, regularContribGames: 0, stageContribTotal: 0, stageContribGames: 0,
+            ships: new Map(), shipRecords: new Map(), teamsPlayed: new Set(), gamesByTeam: new Map(),
+            mapRecords: new Map(), opponentRecords: new Map(), recentForm: []
+          });
+          const st = bySpa.get(key);
+          st.games++; if (isWin) st.wins++; else st.losses++;
+          if (p.survived) st.survived++;
+          st.totalDelta += delta;
+          if (!isStage(b)) st.ratedGames++;
+          const c = p.contribution || {};
+          const score = Number(c.score != null ? c.score : 50);
+          const completeness = Number(c.completeness != null ? c.completeness : 0);
+          st.contribTotal += score; st.contribCompleteness += completeness;
+          if (isStage(b)) { st.stageContribTotal += score; st.stageContribGames++; }
+          else { st.regularContribTotal += score; st.regularContribGames++; }
+          const ship = p.ship || "";
+          st.ships.set(ship, (st.ships.get(ship) || 0) + 1);
+          const sr = st.shipRecords.get(ship) || { games: 0, wins: 0, survived: 0, totalDamage: 0, damageGames: 0, totalFrags: 0, fragsGames: 0 };
+          sr.games++; if (isWin) sr.wins++; if (p.survived) sr.survived++;
+          if (p.damage != null) { st.totalDamage += Number(p.damage); st.damageGames++; sr.totalDamage += Number(p.damage); sr.damageGames++; }
+          if (p.frags != null) { st.totalFrags += Number(p.frags); st.fragsGames++; sr.totalFrags += Number(p.frags); sr.fragsGames++; }
+          st.shipRecords.set(ship, sr);
+          st.teamsPlayed.add(label || "未分队");
+          st.gamesByTeam.set(label || "未分队", (st.gamesByTeam.get(label || "未分队") || 0) + 1);
+          const mr = st.mapRecords.get(map) || { games: 0, wins: 0, totalDelta: 0 };
+          mr.games++; if (isWin) mr.wins++; mr.totalDelta += delta; st.mapRecords.set(map, mr);
+          if (oppTag) {
+            const or = st.opponentRecords.get(oppTag) || { games: 0, wins: 0, totalDelta: 0, name: "" };
+            or.games++; if (isWin) or.wins++; or.totalDelta += delta; st.opponentRecords.set(oppTag, or);
+          }
+          st.recentForm.push({ result: isWin ? "W" : "L", score: delta, map, opponent: oppTag, date: dayOf(b.date) });
+          st._battlePlayer = p;
+        }
+        const allyKeys = players.map(p => p.spaId != null ? p.spaId : p.name);
+        for (let i = 0; i < allyKeys.length; i++) for (let j = i + 1; j < allyKeys.length; j++) {
+          const pair = [String(allyKeys[i]), String(allyKeys[j])].sort().join("|");
+          const pr = pairStats.get(pair) || { games: 0, wins: 0, totalDelta: 0 };
+          pr.games++; if (isWin) pr.wins++; pr.totalDelta += delta; pairStats.set(pair, pr);
+        }
+      }
+      const players = [];
+      for (const st of bySpa.values()) {
+        const games = st.games;
+        const mostShip = [...st.ships.entries()].sort((a, b) => b[1] - a[1])[0] || ["", 0];
+        const shipStats = [...st.shipRecords.entries()].map(([name, r]) => ({
+          name, games: r.games, wins: r.wins, losses: r.games - r.wins,
+          winRate: r.games ? r.wins / r.games * 100 : 0,
+          survived: r.survived, survivalRate: r.games ? r.survived / r.games * 100 : 0,
+          damageGames: r.damageGames, totalDamage: r.totalDamage,
+          avgDamage: r.damageGames ? r.totalDamage / r.damageGames : null,
+          fragsGames: r.fragsGames, totalFrags: r.totalFrags,
+          avgFrags: r.fragsGames ? r.totalFrags / r.fragsGames : null
+        })).sort((a, b) => b.games - a.games || a.name.localeCompare(b.name));
+        const maps = [...st.mapRecords.entries()].map(([name, r]) => ({
+          "地图": name, games: r.games, wins: r.wins, losses: r.games - r.wins,
+          winRate: r.games ? r.wins / r.games * 100 : 0,
+          avgPlusMinus: r.games ? r.totalDelta / r.games : 0
+        })).sort((a, b) => b.games - a.games);
+        const opps = [...st.opponentRecords.entries()].map(([tag, r]) => ({
+          "对手标签": tag, "对手名称": r.name || "", games: r.games, wins: r.wins, losses: r.games - r.wins,
+          winRate: r.games ? r.wins / r.games * 100 : 0,
+          avgPlusMinus: r.games ? r.totalDelta / r.games : 0
+        })).sort((a, b) => b.games - a.games);
+        let bestMap = null, worstMap = null;
+        const fm = maps.filter(m => m.games >= 3);
+        const pickMaps = fm.length ? fm : maps;
+        if (pickMaps.length) {
+          bestMap = pickMaps.reduce((a, b) => (b.winRate > a.winRate ? b : a));
+          worstMap = pickMaps.reduce((a, b) => (b.winRate < a.winRate ? b : a));
+        }
+        let feared = null, dominated = null;
+        const fo = opps.filter(o => o.games >= 2);
+        const pickOpps = fo.length ? fo : opps;
+        if (pickOpps.length) {
+          feared = pickOpps.reduce((a, b) => (b.winRate < a.winRate ? b : a));
+          dominated = pickOpps.reduce((a, b) => (b.winRate > a.winRate ? b : a));
+        }
+        const recentForm = st.recentForm.slice(-15).reverse();
+        const avgPlus = st.ratedGames ? st.totalDelta / st.ratedGames : 0;
+        players.push({
+          id: `${teamId}:${st.name}`, team: teamId, name: st.name,
+          teamsPlayed: [...st.teamsPlayed], gamesByTeam: Object.fromEntries(st.gamesByTeam),
+          games, wins: st.wins, losses: st.losses, winRate: games ? st.wins / games * 100 : 0,
+          survivalRate: games ? st.survived / games * 100 : 0,
+          damageGames: st.damageGames, totalDamage: st.totalDamage,
+          avgDamage: st.damageGames ? st.totalDamage / st.damageGames : null,
+          fragsGames: st.fragsGames, totalFrags: st.totalFrags,
+          avgFrags: st.fragsGames ? st.totalFrags / st.fragsGames : null,
+          plusMinus: st.totalDelta, ratingGames: st.ratedGames, avgPlusMinus: avgPlus,
+          regularContributionIndex: st.regularContribGames ? st.regularContribTotal / st.regularContribGames : null,
+          stageContributionIndex: st.stageContribGames ? st.stageContribTotal / st.stageContribGames : null,
+          totalContributionIndex: games ? st.contribTotal / games : 0,
+          regularContributionGames: st.regularContribGames, stageContributionGames: st.stageContribGames,
+          contributionIndex: games ? st.contribTotal / games : 0,
+          contributionCompleteness: games ? st.contribCompleteness / games : 0,
+          mostUsedShip: mostShip[0], mostUsedShipGames: mostShip[1], shipDiversity: st.ships.size,
+          shipStats, recentForm, bestMap, worstMap, fearedOpponent: feared, dominatedOpponent: dominated,
+          maps, opponents: opps, bestTeammate: null, worstTeammate: null, _key: String(st.spaId)
+        });
+      }
+      // 搭档
+      for (const m of players) {
+        let best = null, worst = null, bestScore = -Infinity, worstScore = Infinity;
+        for (const [pair, r] of pairStats) {
+          if (r.games < 3) continue;
+          const [a, b] = pair.split("|");
+          if (a !== m._key && b !== m._key) continue;
+          const partnerKey = a === m._key ? b : a;
+          const partner = players.find(x => x._key === partnerKey);
+          if (!partner) continue;
+          const avg = r.totalDelta / r.games;
+          const lift = avg - m.avgPlusMinus;
+          const item = { name: partner.name, games: r.games, wins: r.wins, winRate: r.games ? r.wins / r.games * 100 : 0, avgPlusMinus: avg, lift };
+          if (lift > bestScore) { bestScore = lift; best = item; }
+          if (lift < worstScore) { worstScore = lift; worst = item; }
+        }
+        m.bestTeammate = best; m.worstTeammate = worst;
+        delete m._key;
+      }
+      players.sort((a, b) => b.plusMinus - a.plusMinus);
+      const totalGames = battles.length;
+      const totalWins = battles.filter(b => b.isWin).length;
+      const totalNet = battles.reduce((sum, b) => sum + (Number(b.ratingDelta) || 0), 0);
+      const rated = battles.filter(b => !isStage(b)).length;
+      const history = battles.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      return {
+        id: teamId, label, games: totalGames, wins: totalWins, losses: totalGames - totalWins,
+        winRate: totalGames ? totalWins / totalGames * 100 : 0,
+        adjustedNet: totalNet, ratingGames: rated, avgAdjusted: rated ? totalNet / rated : 0,
+        zeroAdjustedBattles: battles.filter(b => (Number(b.ratingDelta) || 0) === 0).length,
+        stageBattles: battles.filter(isStage).length,
+        stageSeries: [], ratingModel: base.ratingModel, playerCount: players.length, players,
+        maps: [...teamMaps.entries()].map(([name, r]) => ({ name, games: r.games, wins: r.wins, losses: r.games - r.wins, winRate: r.games ? r.wins / r.games * 100 : 0 })).sort((a, b) => b.games - a.games),
+        battleHistory: history,
+        opponents: [...teamOpps.entries()].map(([tag, r]) => ({ tag, name: r.name || "", games: r.games, wins: r.wins, losses: r.games - r.wins, winRate: r.games ? r.wins / r.games * 100 : 0 })).sort((a, b) => b.games - a.games || a.tag.localeCompare(b.tag))
+      };
+    }
     let team = stats.teams.find(item => item.id === "combined") || stats.teams[0];
     let selectedId = team.players[0]?.id || "";
+    function applyDateFilter() {
+      const st = rangeState();
+      if (!st.active) {
+        stats.teams = JSON.parse(JSON.stringify(fullTeams));
+      } else {
+        stats.teams = fullTeams.map(base => recomputeTeam(base, (base.battleHistory || []).filter(b => inRangeDate(b.date, st.from, st.to))));
+      }
+      const activeId = team ? team.id : "combined";
+      team = stats.teams.find(item => item.id === activeId) || stats.teams[0];
+      selectedId = (team.players || []).some(p => p.id === selectedId) ? selectedId : ((team.players || [])[0]?.id || "");
+      const hint = document.getElementById("date-hint");
+      hint.textContent = st.active
+        ? `已按日期筛选：${st.from || "最早"} ～ ${st.to || "至今"} · 当前视图 ${team.games} 场`
+        : "";
+      renderTabs(); renderView();
+      document.dispatchEvent(new CustomEvent("cw-date-change", { detail: { from: st.from, to: st.to, active: st.active } }));
+    }
     let sortKey = "regularContributionIndex";
     let query = "";
 
@@ -1573,6 +1778,16 @@ td button small {
     });
 
     function renderView() {
+      if (!team || !team.players.length) {
+        document.getElementById("summary-grid").innerHTML = "";
+        document.getElementById("map-chart").innerHTML = "暂无数据";
+        document.getElementById("player-chart").innerHTML = "暂无数据";
+        document.getElementById("leaderboard-body").innerHTML = "";
+        document.getElementById("player-detail").innerHTML = "";
+        document.getElementById("history-list").innerHTML = "暂无历史对局";
+        document.getElementById("stage-panel").hidden = true;
+        return;
+      }
       const shortName = team.id === "combined" ? "FND+NAIVE" : (team.label || team.id).replace("队", "");
       const description = team.id === "combined" ? "FND、NAIVE 两队合并" : `${team.label} 单独统计`;
       document.getElementById("view-badge").textContent = shortName;
@@ -1596,6 +1811,14 @@ td button small {
         renderView();
       }));
     }
+    const dateFromEl = document.getElementById("date-from");
+    const dateToEl = document.getElementById("date-to");
+    dateFromEl.addEventListener("change", applyDateFilter);
+    dateToEl.addEventListener("change", applyDateFilter);
+    document.getElementById("date-clear").addEventListener("click", () => {
+      dateFromEl.value = ""; dateToEl.value = "";
+      applyDateFilter();
+    });
     renderTabs();
 
     renderView();
@@ -1628,7 +1851,15 @@ td button small {
     const side = sideSel.value;
     const type = typeSel.value;
     const sort = sortSel.value;
+    const fromEl = document.getElementById("date-from");
+    const toEl = document.getElementById("date-to");
+    const from = fromEl ? fromEl.value : "", to = toEl ? toEl.value : "";
+    const active = (fromEl && toEl) && !!(from || to);
     let list = rows.filter(r => (team === "all" || r.squad_id === team) && (side === "all" || r.side === side));
+    if (active) list = list.filter(r => {
+      const d = String(r.date || r.battle_date || "").slice(0, 10);
+      return (!from || d >= from) && (!to || d <= to);
+    });
     if (type === "ratio50") list = list.filter(r => (r.ratio || 0) >= 0.5);
     else if (type === "melted") list = list.filter(r => r.melted);
     else if (type === "quick") list = list.filter(r => r.quick_kill);
@@ -1653,6 +1884,7 @@ td button small {
     }).join("") || '<tr><td colspan="10">暂无符合条件的记录</td></tr>';
   }
   [teamSel, sideSel, typeSel, sortSel].forEach(el => el.addEventListener("change", render));
+  document.addEventListener("cw-date-change", render);
   render();
 })();
 </script>
