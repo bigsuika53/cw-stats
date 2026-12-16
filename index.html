@@ -1141,9 +1141,7 @@ td button small {
 
       <div class="view-switch" id="view-switch" role="tablist" aria-label="队伍统计视图"></div>
       <div class="date-filter" id="date-filter">
-        <label>日期范围 <input type="date" id="date-from"></label>
-        <span>～</span>
-        <label><input type="date" id="date-to"></label>
+        <label>筛选日期 <input type="date" id="date-single"></label>
         <button type="button" id="date-clear">全部日期</button>
         <span class="date-hint" id="date-hint"></span>
       </div>
@@ -1279,21 +1277,12 @@ td button small {
     const stats = JSON.parse(document.getElementById("stats-data").textContent);
     const fullTeams = JSON.parse(JSON.stringify(stats.teams));
     const dayOf = (iso) => String(iso || "").slice(0, 10);
-    function rangeState() {
-      const from = document.getElementById("date-from").value;
-      const to = document.getElementById("date-to").value;
-      const all = (fullTeams[0].battleHistory || []).map(b => dayOf(b.date)).filter(Boolean).sort();
-      const min = all[0] || "", max = all[all.length - 1] || "";
-      const empty = !from && !to;
-      const full = (from === min || !from) && (to === max || !to) && (from === min && to === max);
-      return { from, to, min, max, active: !(empty || full) };
+    function dayState() {
+      const day = document.getElementById("date-single").value;
+      return { day, active: !!day };
     }
-    function inRangeDate(iso, from, to) {
-      const d = dayOf(iso);
-      if (!d) return false;
-      if (from && d < from) return false;
-      if (to && d > to) return false;
-      return true;
+    function inDayDate(iso, day) {
+      return dayOf(iso) === day;
     }
     function recomputeTeam(base, battles) {
       const isStage = (b) => !!(b.stage);
@@ -1455,21 +1444,21 @@ td button small {
     let team = stats.teams.find(item => item.id === "combined") || stats.teams[0];
     let selectedId = team.players[0]?.id || "";
     function applyDateFilter() {
-      const st = rangeState();
+      const st = dayState();
       if (!st.active) {
         stats.teams = JSON.parse(JSON.stringify(fullTeams));
       } else {
-        stats.teams = fullTeams.map(base => recomputeTeam(base, (base.battleHistory || []).filter(b => inRangeDate(b.date, st.from, st.to))));
+        stats.teams = fullTeams.map(base => recomputeTeam(base, (base.battleHistory || []).filter(b => inDayDate(b.date, st.day))));
       }
       const activeId = team ? team.id : "combined";
       team = stats.teams.find(item => item.id === activeId) || stats.teams[0];
       selectedId = (team.players || []).some(p => p.id === selectedId) ? selectedId : ((team.players || [])[0]?.id || "");
       const hint = document.getElementById("date-hint");
       hint.textContent = st.active
-        ? `已按日期筛选：${st.from || "最早"} ～ ${st.to || "至今"} · 当前视图 ${team.games} 场`
+        ? `已按日期筛选：${st.day} · 当前视图 ${team.games} 场`
         : "";
       renderTabs(); renderView();
-      document.dispatchEvent(new CustomEvent("cw-date-change", { detail: { from: st.from, to: st.to, active: st.active } }));
+      document.dispatchEvent(new CustomEvent("cw-date-change", { detail: { day: st.day, active: st.active } }));
     }
     let sortKey = "regularContributionIndex";
     let query = "";
@@ -1811,12 +1800,10 @@ td button small {
         renderView();
       }));
     }
-    const dateFromEl = document.getElementById("date-from");
-    const dateToEl = document.getElementById("date-to");
-    dateFromEl.addEventListener("change", applyDateFilter);
-    dateToEl.addEventListener("change", applyDateFilter);
+    const dateSingleEl = document.getElementById("date-single");
+    dateSingleEl.addEventListener("change", applyDateFilter);
     document.getElementById("date-clear").addEventListener("click", () => {
-      dateFromEl.value = ""; dateToEl.value = "";
+      dateSingleEl.value = "";
       applyDateFilter();
     });
     renderTabs();
@@ -1851,15 +1838,11 @@ td button small {
     const side = sideSel.value;
     const type = typeSel.value;
     const sort = sortSel.value;
-    const fromEl = document.getElementById("date-from");
-    const toEl = document.getElementById("date-to");
-    const from = fromEl ? fromEl.value : "", to = toEl ? toEl.value : "";
-    const active = (fromEl && toEl) && !!(from || to);
+    const dayEl = document.getElementById("date-single");
+    const day = dayEl ? dayEl.value : "";
+    const active = !!day;
     let list = rows.filter(r => (team === "all" || r.squad_id === team) && (side === "all" || r.side === side));
-    if (active) list = list.filter(r => {
-      const d = String(r.date || r.battle_date || "").slice(0, 10);
-      return (!from || d >= from) && (!to || d <= to);
-    });
+    if (active) list = list.filter(r => String(r.date || r.battle_date || "").slice(0, 10) === day);
     if (type === "ratio50") list = list.filter(r => (r.ratio || 0) >= 0.5);
     else if (type === "melted") list = list.filter(r => r.melted);
     else if (type === "quick") list = list.filter(r => r.quick_kill);
